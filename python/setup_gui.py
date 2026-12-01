@@ -568,12 +568,12 @@ class SetupGUI(QMainWindow):
     def _prefill_sleep_channels(self, folder):
         """Fill the three channel boxes with this rat's cortex / EEG / hippocampus tetrodes.
 
-        They come from ``SLEEP_CHANNELS_<rat>`` in hm_tracker_paths.txt: the
-        tracker resolves that at step 8 and stores it in the session NWB, and
-        ``load_sleep_channels`` falls back to the legacy ``sleep_channels.npy``
-        and then to the Desktop config itself — so the boxes start on the right
-        layers for this rat rather than a generic 1/2/3, even for a session
-        exported before the NWB existed. Typing over a box still wins.
+        They always come from ``SLEEP_CHANNELS_<rat>`` in hm_tracker_paths.txt
+        when it has an entry for this rat; ``load_sleep_channels`` falls back to
+        what the tracker stored in the session NWB, then to the legacy
+        ``sleep_channels.npy``, only when the config is missing or has no entry.
+        So the boxes start on the right layers for this rat rather than a
+        generic 1/2/3. Typing over a box still wins.
         """
         from processing import load_sleep_channels
 
@@ -584,9 +584,14 @@ class SetupGUI(QMainWindow):
             print(f"Warning: could not resolve sleep channels: {exc}")
             return
         if not sc:
-            self._set_status(
-                "No SLEEP_CHANNELS for this rat — set them in "
-                "hm_tracker_paths.txt, or enter the channels by hand.", WARN)
+            from processing import config_file
+            if config_file() is None:
+                msg = ("hm_tracker_paths.txt not found on the Desktop (or via "
+                       "HM_CONFIG_FILE) — enter the channels by hand.")
+            else:
+                msg = ("No SLEEP_CHANNELS for this rat — set them in "
+                       "hm_tracker_paths.txt, or enter the channels by hand.")
+            self._set_status(msg, WARN)
             return
 
         self.sleep_channels = sc

@@ -355,48 +355,102 @@ def parse_sleep_channels(value) -> dict:
     return out
 
 
-def sleep_channels_from_config(rat, config=None) -> dict:
-    """``SLEEP_CHANNELS_<rat>`` read straight from hm_tracker_paths.txt.
+def config_sleep_channels(config=None) -> dict:
+    """Every ``SLEEP_CHANNELS_<rat>`` in hm_tracker_paths.txt.
 
-    The tracker resolves this at step 8 and stores it in the session NWB, so
-    this is the fallback for a session exported before that (or one whose NWB
-    was made elsewhere). ``rat`` is a token like ``'Rat5'``.
+    Returns ``{'rat5': {'cortex': 24, 'sr': 16, 'pyr': 30}, ...}`` — rat tokens
+    lowercased, entries left empty skipped. ``{}`` when there is no config.
     """
     path = config or config_file()
-    if not path or not rat:
-        return {}
-    key = f"sleep_channels_{rat}".lower()
+    out = {}
+    if not path:
+        return out
+    prefix = "sleep_channels_"
     try:
-        for raw in open(path, errors="replace"):
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            if "".join(k.split()).lower() == key:
-                return parse_sleep_channels(v)
+        with open(path, errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                key = "".join(k.split()).lower()
+                if not key.startswith(prefix):
+                    continue
+                sc = parse_sleep_channels(v.split("#", 1)[0])
+                if key[len(prefix):] and sc:
+                    out[key[len(prefix):]] = sc
     except OSError as exc:
         print(f"Warning: could not read {path}: {exc}")
-    return {}
+    return out
 
 
-def rat_token(folder) -> str:
-    """``'Rat5'`` for a session folder, from its file prefix. ``''`` if unknown."""
-    m = re.match(r"^([A-Za-z]+\d+)_", output_prefix(folder) or "")
-    return m.group(1) if m else ""
+def _name_belongs_to_rat(name, rat) -> bool:
+    """True when ``name`` starts with the rat token and the next character is
+    not a digit — the tracker's rule, so ``Rat10_...`` never matches ``rat1``."""
+    name = str(name).lower()
+    return name.startswith(rat) and not name[len(rat):len(rat) + 1].isdigit()
+
+
+def session_names(folder) -> list:
+    """Names that can identify a session's rat, most specific first.
+
+    The file prefix (``Rat5_20260624_``), the session NWB's file name
+    (``Rat5_20260624.nwb``) and the folders above it (``rat5_491390/20260624``).
+    A session that has only the NWB often carries a bare date as its
+    ``session_id``, so the prefix alone is not enough to find the rat.
+    """
+    names = [output_prefix(folder)]
+    try:
+        import sleep_nwb_store as snwb
+        nwb = snwb.find_session_nwb(folder)
+        if nwb is not None:
+            names.append(nwb.stem)
+    except Exception as exc:
+        print(f"Warning: could not look for the session NWB: {exc}")
+    path = os.path.abspath(str(folder))
+    for _ in range(4):
+        names.append(os.path.basename(path))
+        path = os.path.dirname(path)
+    return [n for n in names if n]
+
+
+def sleep_channels_from_config(names, config=None) -> tuple[dict, str]:
+    """``SLEEP_CHANNELS_<rat>`` for the rat that ``names`` belong to.
+
+    ``names`` is one name or a list of them (see :func:`session_names`); the
+    first name that starts with a rat token from the config decides, longest
+    token first. Returns ``(channels, rat)`` — ``({}, "")`` when no name matches
+    a rat that has an entry.
+    """
+    table = config_sleep_channels(config)
+    if isinstance(names, str):
+        names = [names]
+    for name in names:
+        for rat in sorted(table, key=len, reverse=True):
+            if _name_belongs_to_rat(name, rat):
+                return dict(table[rat]), rat
+    return {}, ""
 
 
 def load_sleep_channels(folder) -> tuple[dict, str]:
     """Per-rat ``{cortex, sr, pyr}`` tetrodes for a session, and where they came from.
 
-    Tried in order, so the answer is the most session-specific one available:
+    hm_tracker_paths.txt always decides when it has an entry for this rat, so
+    every session of a rat uses the same channels and an edit to the config
+    takes effect without re-exporting. Tried in order:
 
-    1. the session NWB — what the tracker resolved for THIS recording (a folder
-       holding only a ``.nwb`` still knows its layers);
-    2. the legacy ``sleep_channels.npy``;
-    3. ``SLEEP_CHANNELS_<rat>`` in hm_tracker_paths.txt on the Desktop.
+    1. ``SLEEP_CHANNELS_<rat>`` in hm_tracker_paths.txt (``HM_CONFIG_FILE``,
+       else the one on the Desktop);
+    2. the session NWB — what the tracker stored at step 8;
+    3. the legacy ``sleep_channels.npy``.
 
+    2 and 3 only answer when the config is missing or has no entry for the rat.
     Returns ``({}, "")`` when none of them has an entry.
     """
+    sc, rat = sleep_channels_from_config(session_names(folder))
+    if sc:
+        return sc, f"hm_tracker_paths.txt (SLEEP_CHANNELS_{rat.upper()})"
+
     try:
         import sleep_nwb_store as snwb
         nwb = snwb.find_session_nwb(folder)
@@ -418,11 +472,6 @@ def load_sleep_channels(folder) -> tuple[dict, str]:
             return dict(np.load(f, allow_pickle=True).item()), os.path.basename(f)
         except Exception:
             pass
-
-    rat = rat_token(folder)
-    sc = sleep_channels_from_config(rat)
-    if sc:
-        return sc, f"hm_tracker_paths.txt (SLEEP_CHANNELS_{rat})"
     return {}, ""
 
 
